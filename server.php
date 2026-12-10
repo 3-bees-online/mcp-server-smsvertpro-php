@@ -22,7 +22,7 @@
 
 define('API_URL',     'https://www.smsvertpro.com/api/v2/');
 define('SERVER_NAME', 'smsvertpro');
-define('SERVER_VERSION', '1.0.0');
+define('SERVER_VERSION', '1.1.0');
 
 $apiToken = getenv('SMSVERTPRO_API_TOKEN');
 if(empty($apiToken))
@@ -37,7 +37,7 @@ if(empty($apiToken))
 $tools = array(
     array(
         'name' => 'send_sms',
-        'description' => "Envoie un SMS à un ou plusieurs destinataires via SMS Vert Pro. Les numéros doivent être au format international sans le '+' (ex: 33612345678 pour un numéro français). Le message est limité à 160 caractères pour 1 SMS (ou 306 pour 2 SMS concaténés). IMPORTANT : si le compte est configuré en route marketing, l'expéditeur doit ajouter la mention 'STOP 36173' à la fin du message (obligation légale pour les SMS commerciaux). Cette mention n'est PAS ajoutée automatiquement par l'API.",
+        'description' => "Envoie un SMS à un ou plusieurs destinataires via SMS Vert Pro. Les numéros doivent être au format international sans le '+' (ex: 33612345678 pour un numéro français). Un SMS fait 160 caractères ; au-delà, le message part en plusieurs SMS de 153 caractères, chacun facturé (count_sms_parts donne le nombre exact). Avant un envoi à plus de 10 numéros, montrer à l'utilisateur le texte, le nombre de destinataires et le coût, puis attendre son accord. IMPORTANT : un SMS commercial doit porter la mention 'STOP 36173' à la fin du message (obligation légale) ; sur la route marketing, elle est ajoutée si elle manque, mieux vaut l'écrire pour compter juste.",
         'inputSchema' => array(
             'type' => 'object',
             'properties' => array(
@@ -57,6 +57,10 @@ $tools = array(
                 'delay' => array(
                     'type' => 'string',
                     'description' => "Envoi différé (optionnel). Format: 'YYYY-MM-DD HH:MM'. Ex: '2026-04-15 09:00'"
+                ),
+                'cancellable' => array(
+                    'type' => 'boolean',
+                    'description' => "Avec delay seulement (optionnel, false par défaut) : garde l'envoi chez SMS Vert Pro jusqu'à l'heure prévue pour pouvoir l'annuler avec cancel_sms. À réserver aux envois de quelques numéros. Sans cette option, un envoi programmé est transmis tout de suite à l'opérateur et ne peut plus être annulé."
                 )
             ),
             'required' => array('to', 'message', 'sender')
@@ -124,7 +128,7 @@ $tools = array(
     ),
     array(
         'name' => 'cancel_sms',
-        'description' => "Annule un SMS programmé ou une campagne entière. Seuls les SMS en attente d'envoi peuvent être annulés. Les crédits sont automatiquement recrédités. IMPORTANT : le campaign_id est TOUJOURS requis (retourné par send_sms). Pour annuler un SMS spécifique, fournir aussi le sms_id en plus du campaign_id.",
+        'description' => "Annule un envoi programmé qui n'est pas encore parti, et recrédite le compte. Seuls les envois programmés avec cancellable=true (send_sms) ou avec delay_cancel par l'API sont annulables ; un envoi programmé sans cette option est déjà chez l'opérateur (réponse ALREADY_SENT ou INVALID_SMS). IMPORTANT : le campaign_id est TOUJOURS requis (retourné par send_sms). Pour annuler un SMS précis, fournir aussi le sms_id en plus du campaign_id.",
         'inputSchema' => array(
             'type' => 'object',
             'properties' => array(
@@ -142,7 +146,7 @@ $tools = array(
     ),
     array(
         'name' => 'generate_otp',
-        'description' => "Génère et envoie un code OTP (One-Time Password) par SMS pour l'authentification à deux facteurs. Le code est valable quelques minutes.",
+        'description' => "Génère un code à 6 chiffres et l'envoie par SMS pour l'authentification à deux facteurs. Le code est valable 5 minutes ; un seul code en cours par numéro (sinon OTP_ALREADY_EXIST). L'envoi est décompté comme un SMS. Étape suivante : demander le code reçu à l'utilisateur, puis appeler verify_otp avec le même numéro.",
         'inputSchema' => array(
             'type' => 'object',
             'properties' => array(
@@ -160,7 +164,7 @@ $tools = array(
     ),
     array(
         'name' => 'verify_otp',
-        'description' => "Vérifie un code OTP saisi par l'utilisateur. Retourne si le code est valide ou expiré.",
+        'description' => "Vérifie le code OTP saisi par l'utilisateur. Résultats : OTP_TRUE (code bon, l'utilisateur est authentifié), OTP_FALSE (code faux ou expiré, avec le nombre d'essais restants), OTP_VERIFIED (code déjà validé auparavant : ne pas l'accepter une seconde fois). Le code est annulé après 5 essais faux ; rappeler alors generate_otp. Ne consomme aucun crédit.",
         'inputSchema' => array(
             'type' => 'object',
             'properties' => array(
@@ -178,7 +182,7 @@ $tools = array(
     ),
     array(
         'name' => 'count_sms_parts',
-        'description' => "Calcule localement combien de SMS (parts) un message va consommer. 100% local, n'envoie rien, ne consomme aucun crédit. Permet à l'agent IA d'estimer le coût d'une campagne avant d'appeler send_sms : 1 SMS = 160 caractères GSM-7 (153 si concaténé). Par défaut, SMS Vert Pro envoie uniquement en GSM-7 — un message contenant emojis ou caractères non-GSM (â, ê, î, ô, û, ç minuscule, ï, ë, etc.) sera REJETÉ (status EMOJI_NOT_ALLOWED). Le support Unicode est activable sur demande auprès du support.",
+        'description' => "Calcule localement combien de SMS (parts) un message va consommer, sur le texte tel que l'API l'enverra. N'envoie rien, ne consomme aucun crédit. 1 SMS = 160 caractères (153 par partie au-delà) ; { } [ ] | \\ comptent double. Les caractères hors alphabet SMS sont convertis à l'envoi (â ê î ô û ç ë ï perdent leur accent, € devient E, œ devient oe) : le texte converti est renvoyé. Seuls les émojis sont refusés (EMOJI_NOT_ALLOWED), sauf option activée sur demande auprès du support.",
         'inputSchema' => array(
             'type' => 'object',
             'properties' => array(
@@ -192,49 +196,60 @@ $tools = array(
     )
 );
 
-// ─── GSM-7 charset (RFC complet : alphabet + extension) ────────
-function smsvpGsm7Chars() {
-    static $chars = null;
-    if($chars === null) {
-        $base = array(
-            '@','£','$','¥','è','é','ù','ì','ò','Ç',"\n",'Ø','ø',"\r",'Å','å',
-            "\xCE\x94",'_',"\xCE\xA6","\xCE\x93","\xCE\x9B","\xCE\xA9","\xCE\xA0","\xCE\xA8","\xCE\xA3","\xCE\x98","\xCE\x9E","\x1B",'Æ','æ','ß','É',
-            ' ','!','"','#','¤','%','&',"'",'(',')','*','+',',','-','.','/',
-            '0','1','2','3','4','5','6','7','8','9',':',';','<','=','>','?',
-            '¡','A','B','C','D','E','F','G','H','I','J','K','L','M','N','O',
-            'P','Q','R','S','T','U','V','W','X','Y','Z','Ä','Ö','Ñ','Ü','§',
-            '¿','a','b','c','d','e','f','g','h','i','j','k','l','m','n','o',
-            'p','q','r','s','t','u','v','w','x','y','z','ä','ö','ñ','ü','à'
-        );
-        $ext = array("\f",'^','{','}','\\','[','~',']','|','€');
-        $chars = array_flip(array_merge($base, $ext));
+// ─── Texte et comptage comme l'API SMS Vert Pro V2 ──────────────
+// L'API convertit les caractères hors alphabet SMS avant l'envoi (accents, €, œ,
+// ponctuation typographique) et ne refuse que les émojis. Ces fonctions reprennent
+// sa conversion et son comptage pour annoncer le nombre exact de SMS facturés.
+
+function smsvpContientEmoji($texte) {
+    return preg_match('/(?:[\x{1F600}-\x{1F64F}]|[\x{1F300}-\x{1F5FF}]|[\x{1F680}-\x{1F6FF}]|[\x{1F700}-\x{1F77F}]|[\x{1F780}-\x{1F7FF}]|[\x{2600}-\x{26FF}]|[\x{2700}-\x{27BF}]|[\x{1F900}-\x{1F9FF}]|[\x{1FA70}-\x{1FAFF}]|[\x{1F1E6}-\x{1F1FF}])/u', $texte) === 1;
+}
+
+function smsvpTexteEnvoye($texte) {
+    $texte = strtr((string)$texte, array(
+        "\xE2\x80\x98" => "'",  "\xE2\x80\x99" => "'",  "\xE2\x80\x9A" => "'",  "\xE2\x80\x9B" => "'",
+        "\xE2\x80\x9C" => '"',  "\xE2\x80\x9D" => '"',  "\xE2\x80\x9E" => '"',  "\xE2\x80\x9F" => '"',
+        "\xE2\x80\x93" => '-',  "\xE2\x80\x94" => '-',  "\xE2\x80\x95" => '-',
+        "\xE2\x80\xA6" => '...',
+        "\xC2\xA0"     => ' ',
+    ));
+    $texte = strtr($texte, array(
+        'Â'=>'A','Ã'=>'A','Å'=>'A','Ç'=>'C','Ê'=>'E','Ë'=>'E','Ì'=>'I','Í'=>'I','Î'=>'I','Ï'=>'I',
+        'Ò'=>'O','Ó'=>'O','Ô'=>'O','Õ'=>'O','Ù'=>'U','Ú'=>'U','Û'=>'U','Ý'=>'Y',
+        'â'=>'a','ã'=>'a','ç'=>'c','ê'=>'e','ë'=>'e','ì'=>'i','í'=>'i','î'=>'i','ï'=>'i',
+        'ð'=>'o','ò'=>'o','ó'=>'o','ô'=>'o','õ'=>'o','ù'=>'u','ú'=>'u','û'=>'u','ý'=>'y','ÿ'=>'y',
+        '€'=>'E','¨'=>' ','^'=>' ','~'=>' ','œ'=>'oe','Œ'=>'OE',
+    ));
+    $alphabet = "@£\$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà\f{}\\[]|";
+    $resultat = preg_replace_callback('/./us', function($m) use ($alphabet) {
+        if(mb_strpos($alphabet, $m[0], 0, 'UTF-8') !== false) return $m[0];
+        $translit = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $m[0]);
+        if($translit === false || $translit === '?') return '';
+        return preg_replace('/[\'`~^"]/', '', $translit);
+    }, $texte);
+    return $resultat === null ? $texte : $resultat;
+}
+
+// Positions d'un texte déjà converti : { } [ ] | \ comptent 2 et ne se coupent jamais entre deux parties
+function smsvpPositions($texte) {
+    $positions = array();
+    foreach(preg_split('//u', str_replace(array("\r\n", "\r"), "\n", (string)$texte), -1, PREG_SPLIT_NO_EMPTY) as $c) {
+        $positions[] = preg_match('/^[{}\\\\\[\]|]$/u', $c) ? 2 : 1;
     }
-    return $chars;
+    return $positions;
 }
 
-function smsvpIsGsm7($message) {
-    $allowed = smsvpGsm7Chars();
-    $len = mb_strlen($message, 'UTF-8');
-    for($i = 0; $i < $len; $i++) {
-        $c = mb_substr($message, $i, 1, 'UTF-8');
-        if(!isset($allowed[$c])) return false;
+function smsvpNbSms($texte) {
+    $positions = smsvpPositions($texte);
+    $total = array_sum($positions);
+    if($total == 0) return 0;
+    if($total <= 160) return 1;
+    $parties = 1; $partie = 0;
+    foreach($positions as $p) {
+        if($partie + $p > 153) { $parties++; $partie = 0; }
+        $partie += $p;
     }
-    return true;
-}
-
-function smsvpGsm7Length($message) {
-    // Longueur "facturable" GSM-7 : chaque caractère d'extension (€ { } [ ] | ~ ^ \ \f)
-    // compte 2 unités (l'escape \x1B + le caractère). Doit être utilisé pour le calcul des parts.
-    $ext = array("\f", '^', '{', '}', '\\', '[', '~', ']', '|', '€');
-    $extra = 0;
-    foreach($ext as $c) { $extra += substr_count($message, $c); }
-    return mb_strlen($message, 'UTF-8') + $extra;
-}
-
-function smsvpCountParts($message) {
-    $len = smsvpGsm7Length($message);
-    if($len <= 160) return 1;
-    return (int)ceil($len / 153);
+    return $parties;
 }
 
 // ─── API Helper ──────────────────────────────────────────────────
@@ -293,6 +308,7 @@ function handleTool($toolName, $args, $token)
             if(!empty($args['delay']))
             {
                 $payload['message']['delay'] = $args['delay'];
+                if(!empty($args['cancellable'])) { $payload['message']['delay_cancel'] = true; }
             }
             $result = callApi($token, $payload);
             if(isset($result['status']) && $result['status'] === 'SEND_OK')
@@ -364,11 +380,12 @@ function handleTool($toolName, $args, $token)
                 'gsm'     => $args['to'],
                 'sender'  => $args['sender']
             ));
-            if(isset($result['status']) && $result['status'] === 'OTP_SENT')
+            // Réponse de l'API : status OK et result OTP_SENT
+            if(($result['status'] ?? '') === 'OK' && ($result['result'] ?? '') === 'OTP_SENT')
             {
                 return "Code OTP envoyé par SMS au " . $args['to'] . ". Demandez à l'utilisateur de saisir le code reçu.";
             }
-            return "Erreur OTP : " . json_encode($result);
+            return "Erreur OTP : " . ($result['status'] ?? 'Inconnu') . "\n" . json_encode($result, JSON_UNESCAPED_UNICODE);
 
         case 'verify_otp':
             $result = callApi($token, array(
@@ -376,17 +393,22 @@ function handleTool($toolName, $args, $token)
                 'gsm'     => $args['to'],
                 'code'    => $args['code']
             ));
-            if(isset($result['status']) && $result['status'] === 'OTP_TRUE')
+            // Réponses de l'API : status OK + result OTP_TRUE (bon code) ou OTP_VERIFIED (code déjà utilisé),
+            // status OTP_FALSE (code faux ou expiré, avec remaining_attempts tant que le code est en cours)
+            if(($result['status'] ?? '') === 'OK' && ($result['result'] ?? '') === 'OTP_TRUE')
             {
                 return "Code OTP valide. Identité confirmée.";
             }
-            if(isset($result['status']) && $result['status'] === 'OTP_FALSE')
+            if(($result['status'] ?? '') === 'OK' && ($result['result'] ?? '') === 'OTP_VERIFIED')
             {
-                return "Code OTP invalide ou expiré.";
+                return "Code OTP REFUSÉ : ce code a déjà été validé le " . ($result['verified_at'] ?? '?') . " et ne peut pas resservir. Rappeler generate_otp pour en envoyer un nouveau.";
             }
-            if(isset($result['status']) && $result['status'] === 'OTP_VERIFIED')
+            if(($result['status'] ?? '') === 'OTP_FALSE')
             {
-                return "Ce code OTP a déjà été vérifié le " . ($result['verified_at'] ?? '?') . ".";
+                $reste = isset($result['remaining_attempts']) && is_numeric($result['remaining_attempts']) ? (int)$result['remaining_attempts'] : null;
+                if($reste === null) return "Code OTP invalide ou expiré.";
+                if($reste > 0) return "Code OTP invalide. Essais restants : $reste.";
+                return "Code OTP invalide. Plus aucun essai : le code est annulé, rappeler generate_otp pour en envoyer un nouveau.";
             }
             return "Erreur OTP : " . ($result['status'] ?? 'Inconnu');
 
@@ -394,16 +416,20 @@ function handleTool($toolName, $args, $token)
             $message = $args['message'] ?? '';
             if($message === '') return "Message vide : 0 part, 0 caractères.";
             $chars = mb_strlen($message, 'UTF-8');
-            if(!smsvpIsGsm7($message)) {
-                return "REJET PRÉVU : le message contient des caractères non-GSM-7. SMS Vert Pro rejettera l'envoi avec le code 'EMOJI_NOT_ALLOWED'.\n\nCaractères : $chars\n\nCaractères incompatibles à retirer ou remplacer : emojis, accents circonflexes (â ê î ô û), ç minuscule (utiliser 'c'), ï, ë, ÿ. Les accents GSM-7 acceptés sont : é è à ù É Ç (majuscule).\n\nReprendre la rédaction sans ces caractères, puis rappeler count_sms_parts pour estimer le coût final. (Le support Unicode est activable sur demande auprès du support SMS Vert Pro.)";
+            if(smsvpContientEmoji($message)) {
+                return "REFUS PRÉVU : le message contient des émojis. SMS Vert Pro les refuse par défaut (code 'EMOJI_NOT_ALLOWED').\n\nCaractères tapés : $chars\n\nRetirer les émojis puis rappeler count_sms_parts. L'option émojis est activable sur demande auprès du support SMS Vert Pro.";
             }
-            $billingLength = smsvpGsm7Length($message);
-            $parts = smsvpCountParts($message);
-            $perPart = ($parts === 1) ? 160 : 153;
-            $extNote = ($billingLength !== $chars)
-                ? "\nLongueur facturée : $billingLength unités GSM-7 (présence de " . ($billingLength - $chars) . " caractère(s) d'extension comme € { } [ ] | ~ ^ \\ qui comptent 2)"
-                : '';
-            return "Encodage : GSM-7 (compatible SMS Vert Pro)\nCaractères tapés : $chars$extNote\nParts (SMS) : $parts\nCapacité par part : $perPart caractères\n\nCoût pour 1 destinataire : $parts crédit(s). Pour estimer une campagne, multiplier par le nombre de destinataires.";
+            $envoye = smsvpTexteEnvoye($message);
+            if(trim($envoye) === '') {
+                return "ENVOI IMPOSSIBLE : aucun caractère de ce message n'existe dans l'alphabet SMS. Ils seraient supprimés à l'envoi et le SMS serait vide. Réécrire le message en caractères latins.";
+            }
+            $billingLength = array_sum(smsvpPositions($envoye));
+            $parts = smsvpNbSms($envoye);
+            $perPart = ($parts <= 1) ? 160 : 153;
+            $notes = '';
+            if($envoye !== $message) $notes .= "\nTexte envoyé (caractères hors alphabet SMS convertis automatiquement) : " . $envoye;
+            if($billingLength !== mb_strlen(str_replace(array("\r\n", "\r"), "\n", $envoye), 'UTF-8')) $notes .= "\nLongueur facturée : $billingLength positions ({ } [ ] | \\ comptent 2)";
+            return "Encodage : alphabet SMS (GSM-7)\nCaractères tapés : $chars$notes\nParts (SMS) : $parts\nCapacité par part : $perPart caractères\n\nCoût pour 1 destinataire en France : $parts crédit(s). Pour estimer une campagne, multiplier par le nombre de destinataires.";
 
         default:
             return "Outil inconnu : " . $toolName;
